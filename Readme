@@ -1,0 +1,27 @@
+v0.7.30 (2026-12-01)
+BoostDeck's "Ethanol" gauge now reads the DME's own alcohol content. Tested in the emulator; not yet tested in a car.
+
+Before
+
+The gauge asked the DME for DID 4300, taken from a 2016 340i profile. In the B58's DME (DME8FF_R), 4300 is coolant temperature, so the gauge never showed ethanol.
+
+Now (no ethanol-source.txt)
+
+Each time the app starts, it asks the DME (address 0x12) and uses the first identifier that answers:
+22 550D: PROZENT_ALK_KRST, "percent alcohol in fuel". One byte, % = raw × 0.39215686.
+22 F452: OBD PID 52, "ethanol fuel %", read the same way, with the same scaling.
+An identifier is dropped when the DME refuses it (NRC 31, 11 or 12). F452 is also dropped after 3 requests without a reply.
+When neither answers, the gauge shows "--" and BoostDeck sends no more ethanol requests.
+The reader's log has one line saying which identifier answered. You can see it with sh install.sh diagnose.
+OBD service 01 PID 52 isn't used, because BoostDeck reads the DME through the gateway with UDS 22 requests only.
+The diagnostic path is the same on iDrive 6 as on iDrive 7: through the gateway at 160.48.199.16, with nothing iDrive 7 specific.
+
+Flex-fuel tunes
+
+550D only carries the CANBOXPRO / EcuTek flex-fuel value if the tune writes it into the DME's own alcohol-content value.
+If the gauge shows a fixed or wrong value, set a different source in ethanol-source.txt.
+
+ethanol-source.txt
+
+It still overrides the automatic choice, in the format ID BYTES SCALE OFFSET.
+An invalid file now falls back to the automatic choice instead of 4300.
