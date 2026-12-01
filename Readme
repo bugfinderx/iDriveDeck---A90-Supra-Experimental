@@ -1,31 +1,241 @@
-<img width="1280" height="1200" alt="v0 7 29-layouts-bars" src="https://github.com/user-attachments/assets/6d77ed1f-5237-4511-a53e-72fe96deb340" />
-<img width="1280" height="1200" alt="v0 7 29-layouts-dials" src="https://github.com/user-attachments/assets/fff581cf-0a3a-49a4-bd94-c35d175a2ad2" />
+# iDriveDeck Supra Fullscreen
 
+Full-screen gauge and diagnostics apps for the **Toyota GR Supra A90 / J29** with the **iDrive 6 (NBT EVO) head unit**.
 
-v0.7.30 (2026-12-01)
-BoostDeck's "Ethanol" gauge now reads the DME's own alcohol content. Tested in the emulator; not yet tested in a car.
+| App | What it shows |
+|---|---|
+| **BoostDeck** | Up to 9 live engine gauges (boost, AFR, timing, intake air, transmission temperature, rail pressure, oil pressure, coolant, ethanol and 20+ more), as circular dials or bars |
+| **Engine Fault Codes** | Reads and clears DME fault codes, with Supra diagnostic-mode support |
+| **WarmDeck** | Oil, coolant and transmission temperature while the car warms up |
 
-Before
+The apps run as iDrive plugins. A small native renderer draws the full-screen 1280 × 480 gauges, and diagnostic readers request live data from the DME and gearbox through the car's diagnostic gateway.
 
-The gauge asked the DME for DID 4300, taken from a 2016 340i profile. In the B58's DME (DME8FF_R), 4300 is coolant temperature, so the gauge never showed ethanol.
+> **Status:** v0.7.30. Every change since v0.7.20 has been tested by running the ARM binaries in an emulator. Car testing is ongoing. Use at your own risk; see [Disclaimer](#disclaimer).
 
-Now (no ethanol-source.txt)
+---
 
-Each time the app starts, it asks the DME (address 0x12) and uses the first identifier that answers:
-22 550D: PROZENT_ALK_KRST, "percent alcohol in fuel". One byte, % = raw × 0.39215686.
-22 F452: OBD PID 52, "ethanol fuel %", read the same way, with the same scaling.
-An identifier is dropped when the DME refuses it (NRC 31, 11 or 12). F452 is also dropped after 3 requests without a reply.
-When neither answers, the gauge shows "--" and BoostDeck sends no more ethanol requests.
-The reader's log has one line saying which identifier answered. You can see it with sh install.sh diagnose.
-OBD service 01 PID 52 isn't used, because BoostDeck reads the DME through the gateway with UDS 22 requests only.
-The diagnostic path is the same on iDrive 6 as on iDrive 7: through the gateway at 160.48.199.16, with nothing iDrive 7 specific.
+## Contents
 
-Flex-fuel tunes
+- [Features](#features)
+- [Compatibility](#compatibility)
+- [Installation](#installation)
+- [Commands](#commands)
+- [Configuration](#configuration)
+- [How it works](#how-it-works)
+- [Troubleshooting](#troubleshooting)
+- [Ethanol content and flex fuel](#ethanol-content-and-flex-fuel)
+- [Version history](#version-history)
+- [Credits](#credits)
+- [Disclaimer](#disclaimer)
 
-550D only carries the CANBOXPRO / EcuTek flex-fuel value if the tune writes it into the DME's own alcohol-content value.
-If the gauge shows a fixed or wrong value, set a different source in ethanol-source.txt.
+---
 
-ethanol-source.txt
+## Features
 
-It still overrides the automatic choice, in the format ID BYTES SCALE OFFSET.
-An invalid file now falls back to the automatic choice instead of 4300.
+### BoostDeck
+- **9 configurable gauges:** choose any of 27 readings for each slot in *Settings → Configure gauges*.
+- **Hide gauges:** set any slot to **None (hide gauge)**. The remaining gauges resize to fill the screen:
+
+  | Gauges | Layout |
+  |---|---|
+  | 9 | Original layout: 8 cards plus a tall 9th card |
+  | 5–8 | Two rows; with an odd count the last gauge is full height |
+  | 1–4 | One row of large, full-height gauges |
+  | 0 | "No gauges selected" with a pointer to Settings |
+
+- **Two styles:** anti-aliased circular dials or bars, drawn at the native 1280 × 480 resolution.
+- **Transmission oil temperature** from the 8HP gearbox (`22 6000` from EGS `0x18`), with automatic fallback to `22 DA12` for other ZF gearboxes.
+- **Ethanol content** from the DME (`22 550D`, then `22 F452`); see [Ethanol content and flex fuel](#ethanol-content-and-flex-fuel).
+- **Units and alerts:** psi, bar or kPa; °F or °C; mph or km/h; coolant, oil temperature and oil pressure alerts.
+
+### Engine Fault Codes
+- Reads stored DME codes over the gateway, with MOST as a backup.
+- **Clear codes:**
+  - Retries in the DME extended session.
+  - Falls back to an emissions-group clear and OBD mode 04.
+  - Checks engine speed when the DME refuses.
+- **Supra diagnostic mode** as a second option: press START/STOP three times within 0.8 s without the brake, then clear again.
+
+### WarmDeck
+- Engine oil, coolant and transmission temperature.
+- On-screen **Settings** page for units and DCT temperature.
+
+### All apps
+- **Touch support** on every settings screen, aligned to the BMW ID5/ID6 touch origin (134, 80). Fine-tune it with `sh install.sh touch DX DY`.
+- **Fast switching** between apps: a new renderer takes the screen over from the previous one.
+- **Android Auto (NBT-AAD) compatible:** the gauges show while Android Auto shares iDrive's screen layer, and Android Auto's surface is never moved or removed.
+
+---
+
+## Compatibility
+
+| | Supported |
+|---|---|
+| Car | Toyota GR Supra A90 / J29 (B58), BMW-based iDrive 6 head unit |
+| Head unit firmware | `T23235J`, `Y23236I` (others are refused unless you use `--force`) |
+| Gateway | HSFZ on `160.48.199.16:6801` (the head unit's internal VLAN 73) |
+| Android Auto | Works alongside NBT-AAD |
+| Not supported | Installing with the CarPlay Advanced Installer app, which puts plugin folders where the apps can't find their readers |
+
+---
+
+## Installation
+
+You need SSH access to the head unit (for example with the Bavarian SSH Client) and an ENET cable. Park the car and switch the ignition fully on (not just accessory).
+
+### Fresh install
+
+```sh
+# 1. Copy the whole package folder to the head unit, keeping its layout
+scp -r iDriveDeck-Supra-Fullscreen-v0.7.30 root@HEAD_UNIT_IP:/tmp/
+
+# 2. Log in over SSH, then:
+cd /tmp/iDriveDeck-Supra-Fullscreen-v0.7.30
+sh install.sh check      # package and firmware checks, changes nothing
+sh install.sh install    # tests the gateway, backs up, installs, verifies
+```
+
+Write down the backup path it prints, then **restart iDrive while parked** and open *My Vehicle*.
+
+### Updating
+
+In iDrive, press *Back* to *My Vehicle* so BoostDeck and WarmDeck are closed. Then run:
+
+```sh
+cd /tmp/iDriveDeck-Supra-Fullscreen-v0.7.30
+sh install.sh install
+```
+
+Restart iDrive while parked. Your gauge choices and touch offset are kept. If you use `ethanol-source.txt`, recreate it after reinstalling.
+
+### Undo
+
+```sh
+sh install.sh restore /path/to/the/backup/it/printed
+```
+
+The installer keeps a copy of everything it replaces, and puts everything back automatically if an install step fails.
+
+---
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `sh install.sh check` | Package and firmware checks; changes nothing |
+| `sh install.sh diagnose` | Connection tests and a read-only report (`diagnose-report.txt`) |
+| `sh install.sh install` | Tests the gateway, backs up, installs and verifies |
+| `sh install.sh gateway` | Re-tests `160.48.199.16` and re-pins `gateway-ip.txt` |
+| `sh install.sh touch [DX DY]` | Shows or sets the touch offset in pixels (right, down), −200 to 200 |
+| `sh install.sh restore BACKUP` | Undoes an install |
+
+Add `--force` only to skip the firmware and framework checks. The script runs itself on `hu-omap` when you log in to `hu-jacinto`.
+
+> `diagnose-report.txt` contains your head unit's network details. Review it before posting it anywhere.
+
+---
+
+## Configuration
+
+Files are in `/var/opt/hmi/data/ID5/Plugins/ID6LibraryLab/` unless noted.
+
+| File | Purpose |
+|---|---|
+| `gateway-ip.txt` | Pinned to `160.48.199.16` and read-only. The readers restore it if anything changes it. |
+| `ethanol-source.txt` | Optional. Overrides the automatic ethanol source (see below). |
+| `/var/opt/hmi/data/ID5/touch-offset.txt` | Saved by `install.sh touch` and re-applied on install. |
+
+### `ethanol-source.txt`
+
+One line, in the format `ID BYTES SCALE OFFSET`, where percent = raw × SCALE + OFFSET:
+
+```text
+550D 1 0.392157 0     # DME PROZENT_ALK_KRST (the automatic first choice)
+F452 1 0.392157 0     # OBD PID 52 "ethanol fuel %" read through UDS 22
+```
+
+Without the file, BoostDeck chooses automatically. An invalid file also falls back to the automatic choice.
+
+---
+
+## How it works
+
+```text
+iDrive HMI ─ plugin (.so) ─┬─ renderer (id6-library-fullscreen-qnx) ── full-screen surface 1290
+                           └─ data reader (boostdeck-collector-qnx …)
+                                   │  UDS over HSFZ, TCP 6801
+                                   ▼
+                     gateway 160.48.199.16 (internal VLAN 73)
+                         ├─ DME   0x12  engine data, fault codes, ethanol
+                         └─ EGS   0x18  gearbox oil temperature
+```
+
+- **Gateway:** every reader connects only to `160.48.199.16:6801`, the head unit's own route to the diagnostic gateway. If it stops answering, the readers keep retrying that address.
+- **MOST backup:** used when the gateway is down, except when Android Auto (NBT-AAD) is installed. NBT-AAD's audio uses MOST, so the readers never use it then.
+- **Gearbox:** requests to the 8HP gearbox control unit use BMW's extended addressing through the gateway (target `0x18`). Standard OBD requests (`0x7DF` / `0x7E0`) never reach it.
+- **Shared gateway access:** the readers use a lock on `127.0.0.1:42861`, so only one talks to the gateway at a time. Engine Fault Codes asks BoostDeck and WarmDeck to step aside while it runs.
+
+---
+
+## Troubleshooting
+
+| Symptom | What to do |
+|---|---|
+| All gauges show `--` | Ignition fully on (not accessory). Run `sh install.sh gateway`, then `sh install.sh diagnose`. |
+| Taps miss the buttons | `sh install.sh touch 0 -10` (example); adjust until they line up. `touch 0 0` resets. |
+| "Clear refused over MOST (NRC 22)" | The gateway didn't answer. Ignition fully on, wait about 10 s, retry. If it repeats, send the `diagnose` report. |
+| "DME refused … engine off" | Use diagnostic mode: START/STOP three times quickly, no brake, then clear again. |
+| Trans temp `--` | Manual car (no gearbox unit), or the gearbox refused both `6000` and `DA12`. The `diagnose` log line `EGS 18: …` shows which. |
+| Ethanol `--` | The DME answered neither `550D` nor `F452`. See the next section. |
+| No gauges with Android Auto connected | Fixed in v0.7.28. If it persists, send the output of `/opt/sys/bin/LayerManagerControl get layer 0x80000000`. |
+
+---
+
+## Ethanol content and flex fuel
+
+External ethanol analyzers (CANBOXPRO, Zeitronix ECA-2, Fuel-It! CANflex and others) **broadcast** their reading on the engine CAN bus (for example `0x0EC` or `0x4CB`). The tune (EcuTek RaceROM, MHD+ or bootmod3) picks it up there. The head unit is **not** on that bus, and the gateway only forwards diagnostic requests, so iDriveDeck can't read the analyzer directly.
+
+What BoostDeck can do is ask the **DME** for its own alcohol-content value:
+
+1. `22 550D`: `PROZENT_ALK_KRST`, "percent alcohol in fuel", 1 byte, % = raw × 0.392
+2. `22 F452`: OBD PID 52, read through UDS, same scaling
+
+Whether that matches your analyzer depends on whether your tune writes the flex-fuel reading into the DME's own value. After installing, compare the gauge with your analyzer's app:
+- **It matches:** it works.
+- **It shows a fixed value or `--`:** the tune keeps the value in its own code. EcuTek, for example, doesn't expose RaceROM channels to other tools. In that case your tuner's display options (such as EcuTek's Sport Display hijack) are the way to see ethanol content.
+
+---
+
+## Version history
+
+See [`CHANGELOG.txt`](CHANGELOG.txt) for full details.
+
+| Version | Highlights |
+|---|---|
+| **0.7.30** | Ethanol from the DME's alcohol content (`550D`, then `F452`); the old source `4300` was coolant temperature |
+| **0.7.29** | "None" for any gauge with an adaptive layout; fixed three mislabelled gauge choices |
+| **0.7.28** | Gauges show while Android Auto (NBT-AAD) is connected |
+| **0.7.27** | Transmission oil temperature from the 8HP gearbox (`22 6000`) |
+| **0.7.26** | Engine Fault Codes retries the gateway before falling back to MOST |
+| **0.7.25** | Gateway fixed at `160.48.199.16`; `gateway-ip.txt` pinned and read-only |
+| **0.7.24** | "E%" renamed "Ethanol"; `ethanol-source.txt` |
+| **0.7.23** | Gateway detection based on the Supra telemetry trace (VLAN 73) |
+| **0.7.22** | Touch alignment, wider gateway search, faster app switching, clearing over MOST |
+| **0.7.21** | Gateway auto-recovery |
+| **0.7.20** | Crisp anti-aliased gauges, touch on settings screens, smoother switching, Supra diagnostic mode for clearing codes |
+
+---
+
+## Credits
+
+- **ID6LibraryLab / iDrive 6 apps:** the original apps, plugins and readers this package builds on.
+- **IDriveConnectKit / AAIdrive:** ID5/ID6 touch-origin measurements.
+- **supra-native-hud:** telemetry and firmware trace that identified the `160.48.199.16` gateway route.
+- **idrive7-apps:** the DME (`DME8FF_R`) and ZF 8HP identifier catalogues (`550D`, `6000`).
+- **NBT-AAD:** Android Auto for NBT EVO; compatibility checked against its plugin.
+
+---
+
+## Disclaimer
+
+This is an unofficial community project. It isn't affiliated with or endorsed by Toyota, BMW, ZF, EcuTek, MHD, bootmod3 or CANBOXPRO. It modifies software on your head unit and sends diagnostic requests to your car's control units, including clearing fault codes. Install it while parked, keep the backup path the installer prints, and use it at your own risk. Don't operate the apps while driving.
